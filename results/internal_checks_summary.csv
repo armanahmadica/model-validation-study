@@ -1,0 +1,17 @@
+check,points,worst,threshold,verdict,note
+C1 put-call parity |residual|,2549,5.68434e-14,1e-10,PASS,
+C2 no-arbitrage bound violation,5098,0,1e-10,PASS,
+C3 monotonicity in vol (max decrease),42722,1.42109e-14,1e-10,PASS,
+"C4 maturity monotonicity, q=0 r>=0 calls (max decrease)",900,0,1e-10,PASS,theory guarantees monotonicity only for q=0 and r>=0
+C5 strike convexity (max butterfly violation),2016,4.26326e-14,1e-10,PASS,
+C6 |analytic - FD| delta,5092,2.95458e-06,0.0001,PASS,"probe accuracy bound, not a model tolerance"
+C6 |analytic - FD| gamma,5092,3.26245e-08,0.0001,PASS,"probe accuracy bound, not a model tolerance"
+C6 |analytic - FD| vega,5092,3.9448e-06,0.0001,PASS,"probe accuracy bound, not a model tolerance"
+C6 |analytic - FD| theta,5092,1.26975e-06,0.0001,PASS,"probe accuracy bound, not a model tolerance"
+C6 |analytic - FD| rho,5092,4.68787e-08,0.0001,PASS,"probe accuracy bound, not a model tolerance"
+C7 IV band A (vega>=1.0): |vol error|,3690,7.88026e-11,1e-08,PASS,
+C7 IV band B (mid vega): err vs propagation bound,590,0.580998,1,PASS,ratio of vol error to (2 * price_tol / vega)
+C7 IV band C (near-intrinsic plateau): |reprice err|,818,9.99592e-11,1e-08,PASS,vol unidentifiable at double precision; price agreement is the criterion
+C7 solver non-convergence count,5098,0,0,PASS,
+C8 CRR error at 4096 steps,4,0.000478884,0.005,PASS,
+"C9 extreme limits (sigma=0, intraday)",12,0,1e-10,PASS,

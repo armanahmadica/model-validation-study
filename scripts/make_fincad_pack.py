@@ -17,6 +17,7 @@ and record the choice on the Config sheet.
 
 from __future__ import annotations
 
+import datetime as dt
 import pathlib
 
 import pandas as pd
@@ -34,12 +35,23 @@ BENCH = ROOT / "benchmark"
 OUTPUT_COLS = ["trade_id", "fincad_price", "fincad_delta", "fincad_gamma",
                "fincad_vega", "fincad_theta", "fincad_rho"]
 
+# openpyxl stamps the current wall clock into docProps/core.xml on save, so a
+# regenerated pack differs from the committed one even when the inputs are
+# identical. The value date is the only meaningful date in the pack: pin both
+# document timestamps to it, so that a diff on benchmark/fincad_input.xlsx
+# means the inputs really changed.
+WORKBOOK_TIMESTAMP = dt.datetime.combine(VALUE_DATE, dt.time())
+
 CONFIG_FIELDS = [
     ("fincad_version", "FINCAD product and version, e.g. Analytics Suite 2024"),
     ("function_name", "Exact worksheet function used, e.g. aaBSG"),
     ("stat_codes", "Statistic codes used for price and each Greek, from the function wizard"),
     ("rate_column_used", "r_annual or r_continuous"),
     ("yield_column_used", "q_annual or q_continuous"),
+    ("carry_input_used", "if the function takes a cost of carry b: how it was "
+                         "derived and on which basis (continuous b = r - q, or "
+                         "annual b = (1+r)/(1+q) - 1); leave blank if the "
+                         "function takes a dividend yield directly"),
     ("time_input", "dates (value and expiry) or year fraction; note the day count if shown"),
     ("theta_units", "per calendar day or per year; note sign convention"),
     ("vega_units", "per vol point (1 pct) or per unit vol"),
@@ -72,7 +84,7 @@ def build_input_frame() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def write_xlsx(df: pd.DataFrame) -> None:
+def write_xlsx(df: pd.DataFrame, path: pathlib.Path = BENCH / "fincad_input.xlsx") -> None:
     wb = Workbook()
     head_font = Font(bold=True, color="FFFFFF")
     head_fill = PatternFill("solid", fgColor="1F4E79")
@@ -111,7 +123,9 @@ def write_xlsx(df: pd.DataFrame) -> None:
     ws_cfg.column_dimensions["B"].width = 34
     ws_cfg.column_dimensions["C"].width = 78
 
-    wb.save(BENCH / "fincad_input.xlsx")
+    wb.properties.created = WORKBOOK_TIMESTAMP
+    wb.properties.modified = WORKBOOK_TIMESTAMP
+    wb.save(path)
 
 
 def main() -> None:

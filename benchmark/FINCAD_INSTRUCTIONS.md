@@ -36,8 +36,19 @@ from this repository into the workbook except the inputs provided.
 4. In row 2 of a working area, reference the input cells and the function,
    requesting the fair value statistic. Fill down for all 5,098 rows. Repeat
    for delta, gamma, vega, theta, rho (one column per statistic). If a cost
-   of carry input `b` is required rather than a dividend yield, set
-   b = r - q using the same compounding basis as r, and note this on Config.
+   of carry input `b` is required rather than a dividend yield, derive it on
+   the basis the function documents and record that on `Config`
+   (`carry_input_used`). The carry in the generalized Black-Scholes is a
+   continuously compounded log-drift, so it composes multiplicatively, not
+   arithmetically:
+   - continuous basis: `b_continuous = r_continuous - q_continuous`
+   - annually compounded basis: `b_annual = (1 + r_annual) / (1 + q_annual) - 1`
+
+   Subtracting the annual columns, `b = r_annual - q_annual`, is wrong by
+   roughly q(r - q) — note that this is nonzero even at r = 0 — and on this
+   grid it moves prices by up to hundreds of basis points of spot, far past
+   the FAIL threshold. The comparison script probes for exactly this mistake
+   (`b_annual_arithmetic_difference`), but it is much cheaper to avoid it.
 5. Paste the resulting VALUES (paste special, values only, full precision:
    do not round or format-truncate) into the matching columns of
    `Output_Template`.

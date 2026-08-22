@@ -46,21 +46,38 @@ FIGURES = ROOT / "figures"
 GREEKS = ["delta", "gamma", "vega", "theta", "rho"]
 METRICS = ["price"] + GREEKS + ["implied_vol"]
 
-# Convention probes: name -> function(row) returning the challenger price
-# under the alternate convention. If an alternate convention reproduces the
-# benchmark within the PASS threshold, the point's exceedance is explained
-# by that convention rather than by a model difference.
-PRICE_PROBES = {
-    "day_count_act360": lambda w: bsm_price(
-        w.option_type, w.s, w.k, w.tenor_days / 360.0, w.sigma, w.r, w.q),
-    "r_treated_as_annual": lambda w: bsm_price(
-        w.option_type, w.s, w.k, w.t, w.sigma, annual_to_continuous(w.r), w.q),
-    "r_annual_fed_as_continuous": lambda w: bsm_price(
-        w.option_type, w.s, w.k, w.t, w.sigma, continuous_to_annual(w.r), w.q),
-    "q_treated_as_annual": lambda w: bsm_price(
-        w.option_type, w.s, w.k, w.t, w.sigma, w.r, annual_to_continuous(w.q)),
-    "dividends_ignored": lambda w: bsm_price(
-        w.option_type, w.s, w.k, w.t, w.sigma, w.r, 0.0),
+def _carry_annual_arithmetic_q(w) -> float:
+    """Effective continuous dividend yield when the cost of carry is formed
+    as b = r - q by arithmetic subtraction on the ANNUALLY compounded basis.
+
+    The generalized BSM cost of carry is a continuously compounded log-drift,
+    so on an annual basis it composes as (1 + b) = (1 + r_ann) / (1 + q_ann).
+    Subtracting instead overstates the carry by q(r - q) to leading order,
+    which is nonzero even at r = 0. benchmark/FINCAD_INSTRUCTIONS.md step 4
+    warns against it; this probe makes it diagnosable if it happens anyway.
+    """
+    r_annual = continuous_to_annual(w.r)
+    q_annual = continuous_to_annual(w.q)
+    # b_cont = log(1 + b_ann), so the yield the pricer actually saw is
+    # r_cont - b_cont. Raises ValueError when 1 + r_ann - q_ann <= 0, which
+    # the probe loop treats as "this convention is not even representable".
+    return w.r - math.log1p(r_annual - q_annual)
+
+
+# Convention probes: name -> function(row) returning the overrides on the
+# challenger pricing inputs (t, sigma, r, q) that the alternate convention
+# implies. The same hypothesis is tested against price exceedances (reprice
+# under the convention) and implied vol exceedances (re-invert the benchmark
+# price under it). If an alternate convention reproduces the benchmark within
+# the PASS threshold, the point's exceedance is explained by that convention
+# rather than by a model difference.
+CONVENTION_PROBES = {
+    "day_count_act360": lambda w: {"t": w.tenor_days / 360.0},
+    "r_treated_as_annual": lambda w: {"r": annual_to_continuous(w.r)},
+    "r_annual_fed_as_continuous": lambda w: {"r": continuous_to_annual(w.r)},
+    "q_treated_as_annual": lambda w: {"q": annual_to_continuous(w.q)},
+    "dividends_ignored": lambda w: {"q": 0.0},
+    "b_annual_arithmetic_difference": lambda w: {"q": _carry_annual_arithmetic_q(w)},
 }
 
 # Greek unit probes: name -> (metric, transform of the CHALLENGER value).
@@ -70,6 +87,18 @@ GREEK_PROBES = {
     "theta_per_day_sign_flipped": ("theta", lambda v: -v / 365.0),
     "vega_per_vol_point": ("vega", lambda v: v / 100.0),
     "rho_per_pct_point": ("rho", lambda v: v / 100.0),
+}
+
+# A benchmark price outside the model-free no-arbitrage bounds cannot be
+# reproduced by any volatility, so the implied vol solver rejecting it is not
+# a solver failure: it is a defect in the benchmark, and the single most
+# reportable finding this study can produce. Rate those two statuses FAIL so
+# they reach the severity arithmetic of docs/tolerance_memo.md section 8.
+# Genuine solver limits (vol above the 1000 percent cap, iteration limit) stay
+# SOLVER:* and are counted as unresolved by summarize().
+NO_ARBITRAGE_FAIL = {
+    "below_intrinsic": "FAIL_BELOW_INTRINSIC",
+    "above_upper_bound": "FAIL_ABOVE_UPPER_BOUND",
 }
 
 
@@ -88,11 +117,6 @@ def evaluate(merged: pd.DataFrame) -> pd.DataFrame:
     for w in merged.itertuples():
         zone = "liquid" if is_liquid_zone(w.moneyness, w.t) else "wing"
         bench = {m: getattr(w, f"fincad_{m}", float("nan")) for m in ["price"] + GREEKS}
-        if math.isnan(bench["price"]):
-            detail.append({"trade_id": w.trade_id, "metric": "price", "zone": zone,
-                           "challenger": w.price, "benchmark": float("nan"),
-                           "err": float("nan"), "class": "MISSING", "explained_by": ""})
-            continue
 
         for metric in ["price"] + GREEKS:
             chal = getattr(w, metric)
@@ -110,6 +134,16 @@ def evaluate(merged: pd.DataFrame) -> pd.DataFrame:
                            "challenger": chal, "benchmark": bm_val,
                            "err": err, "class": cls, "explained_by": explained})
 
+        if math.isnan(bench["price"]):
+            # No benchmark price to invert. Record the implied vol metric as
+            # MISSING too: every point must emit a row for every metric, or
+            # the metric-zone counts silently shrink and a partially returned
+            # benchmark file looks cleaner than it is.
+            detail.append({"trade_id": w.trade_id, "metric": "implied_vol", "zone": zone,
+                           "challenger": float("nan"), "benchmark": w.sigma,
+                           "err": float("nan"), "class": "MISSING", "explained_by": ""})
+            continue
+
         # Implied vol of the benchmark price, versus the grid input vol.
         g = bsm_greeks(w.option_type, w.s, w.k, w.t, w.sigma, w.r, w.q)
         if g.vega >= 1e-2 * w.s:
@@ -117,14 +151,18 @@ def evaluate(merged: pd.DataFrame) -> pd.DataFrame:
             if res.converged:
                 err, cls = classify_error("implied_vol", res.vol, w.sigma,
                                           w.s, w.moneyness, w.t)
+                explained = ""
+                if cls != "PASS":
+                    explained = probe_point(w, "implied_vol", bench["price"])
                 detail.append({"trade_id": w.trade_id, "metric": "implied_vol",
                                "zone": zone, "challenger": res.vol, "benchmark": w.sigma,
-                               "err": err, "class": cls, "explained_by": ""})
+                               "err": err, "class": cls, "explained_by": explained})
             else:
+                cls = NO_ARBITRAGE_FAIL.get(res.status, f"SOLVER:{res.status}")
                 detail.append({"trade_id": w.trade_id, "metric": "implied_vol",
                                "zone": zone, "challenger": float("nan"),
                                "benchmark": w.sigma, "err": float("nan"),
-                               "class": f"SOLVER:{res.status}", "explained_by": ""})
+                               "class": cls, "explained_by": ""})
         else:
             # Identifiability rule from the tolerance memo, section 7.
             res = implied_vol(w.option_type, bench["price"], w.s, w.k, w.t, w.r, w.q)
@@ -137,15 +175,44 @@ def evaluate(merged: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(detail)
 
 
+def _probe_inputs(w, name: str) -> dict:
+    """Challenger pricing inputs (t, sigma, r, q) under one alternate
+    convention. Raises ValueError if the convention is not representable at
+    this point, e.g. a rate conversion below -100 percent."""
+    args = {"t": w.t, "sigma": w.sigma, "r": w.r, "q": w.q}
+    args.update(CONVENTION_PROBES[name](w))
+    return args
+
+
 def probe_point(w, metric: str, bm_val: float) -> str:
     hits = []
     if metric == "price":
-        for name, fn in PRICE_PROBES.items():
+        for name in CONVENTION_PROBES:
             try:
-                alt = fn(w)
+                a = _probe_inputs(w, name)
+                alt = bsm_price(w.option_type, w.s, w.k,
+                                a["t"], a["sigma"], a["r"], a["q"])
             except ValueError:
                 continue
             err, cls = classify_error("price", alt, bm_val, w.s, w.moneyness, w.t)
+            if cls == "PASS":
+                hits.append(name)
+    elif metric == "implied_vol":
+        # bm_val is the benchmark PRICE here, not a benchmark vol: the metric
+        # compares the vol the challenger recovers from that price against the
+        # grid input vol, so a convention hypothesis is tested by re-inverting
+        # the same price under that convention.
+        for name in CONVENTION_PROBES:
+            try:
+                a = _probe_inputs(w, name)
+                res = implied_vol(w.option_type, bm_val, w.s, w.k,
+                                  a["t"], a["r"], a["q"])
+            except ValueError:
+                continue
+            if not res.converged:
+                continue
+            err, cls = classify_error("implied_vol", res.vol, w.sigma,
+                                      w.s, w.moneyness, w.t)
             if cls == "PASS":
                 hits.append(name)
     else:
@@ -164,12 +231,28 @@ def summarize(detail: pd.DataFrame) -> pd.DataFrame:
     for (metric, zone), grp in detail.groupby(["metric", "zone"]):
         errs = grp["err"].dropna()
         counts = grp["class"].value_counts()
+        n_pass = int(counts.get("PASS", 0) + counts.get("PASS_REPRICE", 0))
+        n_warn = int(counts.get("WARN", 0))
+        n_fail = int(sum(v for k, v in counts.items() if k.startswith("FAIL")))
+        n_missing = int(counts.get("MISSING", 0))
+        # Solver rejections that are not benchmark defects (vol above the cap,
+        # iteration limit) are neither a pass nor a model difference: the
+        # implied vol simply could not be resolved. They get their own column
+        # so that the buckets reconcile to the point count. Section 8 of the
+        # tolerance memo derives severity from FAIL and WARN counts alone, so
+        # a class that matches no bucket would quietly lower the severity of
+        # whatever produced it.
+        n_unresolved = int(sum(v for k, v in counts.items() if k.startswith("SOLVER:")))
+        assert n_pass + n_warn + n_fail + n_missing + n_unresolved == len(grp), (
+            f"{metric}/{zone}: classification buckets do not reconcile with "
+            f"{len(grp)} points; classes seen {sorted(counts.index)}")
         rows.append({
             "metric": metric, "zone": zone, "points": len(grp),
-            "pass": int(counts.get("PASS", 0) + counts.get("PASS_REPRICE", 0)),
-            "warn": int(counts.get("WARN", 0)),
-            "fail": int(sum(v for k, v in counts.items() if k.startswith("FAIL"))),
-            "missing": int(counts.get("MISSING", 0)),
+            "pass": n_pass,
+            "warn": n_warn,
+            "fail": n_fail,
+            "missing": n_missing,
+            "unresolved": n_unresolved,
             "max_err": float(errs.max()) if len(errs) else float("nan"),
             "p95_err": float(np.percentile(errs, 95)) if len(errs) else float("nan"),
             "p99_err": float(np.percentile(errs, 99)) if len(errs) else float("nan"),
@@ -195,34 +278,44 @@ def make_figures(detail: pd.DataFrame, merged: pd.DataFrame, outdir: pathlib.Pat
     price = detail[(detail["metric"] == "price") & detail["err"].notna()].merge(
         merged[["trade_id", "moneyness", "tenor_label", "set"]], on="trade_id")
 
-    core = price[price["set"] == "core"]
-    pivot = core.pivot_table(index="moneyness", columns="tenor_label",
-                             values="err", aggfunc="max") * 1e4  # bp of spot
-    tenor_order = [lbl for _, lbl in CORE_TENORS]
-    pivot = pivot[[c for c in tenor_order if c in pivot.columns]]
+    # A benchmark file that is empty, or whose prices all came back blank, is a
+    # legitimate outcome of the vendor leg: the comparison CSVs still carry the
+    # MISSING counts, and that run is exactly the one nobody wants to see crash.
+    if price.empty:
+        print("no comparable price rows; skipping figures")
+        return
 
-    fig, ax = plt.subplots(figsize=(7.4, 4.2))
-    vals = pivot.values.astype(float)
-    logv = np.log10(np.clip(vals, 1e-12, None))
-    im = ax.imshow(logv, cmap=CMAP_SEQ, aspect="auto")
-    ax.set_xticks(range(len(pivot.columns)), pivot.columns)
-    ax.set_yticks(range(len(pivot.index)), [f"{m:.2f}" for m in pivot.index])
-    ax.set_xlabel("tenor")
-    ax.set_ylabel("moneyness K / S")
-    ax.set_title("Challenger vs benchmark: log10 worst price error (bp of spot), core grid")
-    ax.grid(False)
-    mid = 0.5 * (np.nanmin(logv) + np.nanmax(logv))
-    for i in range(logv.shape[0]):
-        for j in range(logv.shape[1]):
-            color = "#ffffff" if logv[i, j] > mid else INK_2
-            ax.text(j, i, f"{logv[i, j]:.1f}", ha="center", va="center",
-                    fontsize=8, color=color)
-    cbar = fig.colorbar(im, ax=ax, shrink=0.9)
-    cbar.set_label("log10 price error in bp of spot", color=INK_2)
-    cbar.outline.set_visible(False)
-    fig.tight_layout()
-    fig.savefig(outdir / "fig_price_error_heatmap.png")
-    plt.close(fig)
+    core = price[price["set"] == "core"]
+    if core.empty:
+        print("no comparable core-grid price rows; skipping the error heatmap")
+    else:
+        pivot = core.pivot_table(index="moneyness", columns="tenor_label",
+                                 values="err", aggfunc="max") * 1e4  # bp of spot
+        tenor_order = [lbl for _, lbl in CORE_TENORS]
+        pivot = pivot[[c for c in tenor_order if c in pivot.columns]]
+
+        fig, ax = plt.subplots(figsize=(7.4, 4.2))
+        vals = pivot.values.astype(float)
+        logv = np.log10(np.clip(vals, 1e-12, None))
+        im = ax.imshow(logv, cmap=CMAP_SEQ, aspect="auto")
+        ax.set_xticks(range(len(pivot.columns)), pivot.columns)
+        ax.set_yticks(range(len(pivot.index)), [f"{m:.2f}" for m in pivot.index])
+        ax.set_xlabel("tenor")
+        ax.set_ylabel("moneyness K / S")
+        ax.set_title("Challenger vs benchmark: log10 worst price error (bp of spot), core grid")
+        ax.grid(False)
+        mid = 0.5 * (np.nanmin(logv) + np.nanmax(logv))
+        for i in range(logv.shape[0]):
+            for j in range(logv.shape[1]):
+                color = "#ffffff" if logv[i, j] > mid else INK_2
+                ax.text(j, i, f"{logv[i, j]:.1f}", ha="center", va="center",
+                        fontsize=8, color=color)
+        cbar = fig.colorbar(im, ax=ax, shrink=0.9)
+        cbar.set_label("log10 price error in bp of spot", color=INK_2)
+        cbar.outline.set_visible(False)
+        fig.tight_layout()
+        fig.savefig(outdir / "fig_price_error_heatmap.png")
+        plt.close(fig)
 
     fig, ax = plt.subplots(figsize=(7.0, 3.8))
     log_err = np.log10(np.clip(price["err"].values * 1e4, 1e-12, None))

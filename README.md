@@ -38,7 +38,7 @@ figures/                  publication figures
 
 ```
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt   # pinned versions
+.venv/bin/pip install -r requirements.txt   # minimum versions
 .venv/bin/pip install -e .
 .venv/bin/python -m pytest                  # 2,225 tests
 .venv/bin/python scripts/generate_grid.py
@@ -74,3 +74,7 @@ are whole calendar days so ACT/365F year fractions are exact on both engines.
 3. Plain central-difference gamma carries visible O(h^2) truncation error
    in low-vol wings; Richardson extrapolation confirms the analytic gamma
    to 5e-13. Probe design matters as much as model design.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

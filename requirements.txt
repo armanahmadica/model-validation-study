@@ -1,5 +1,11 @@
-numpy==1.26.4
-pandas==2.2.2
-matplotlib==3.9.4
-openpyxl==3.1.5
-pytest==8.3.4
+# Floors rather than pins. The study was first run against numpy 1.26.4,
+# pandas 2.2.2, matplotlib 3.9.4 and openpyxl 3.1.5, but numpy 1.26.4
+# publishes no wheel for Python 3.13+ and its sdist will not build without a
+# Meson toolchain, so pinning it makes step 1 of the README fail on a current
+# interpreter. numpy 2.0 is the floor because the quadrature oracle in the
+# test suite uses np.trapezoid, which replaced np.trapz in NumPy 2.0.
+numpy>=2.0
+pandas>=2.2
+matplotlib>=3.9
+openpyxl>=3.1
+pytest>=8.3

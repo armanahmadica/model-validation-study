@@ -1,12 +1,28 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]  # PEP 639 license expression support
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "challenger-pricers"
 version = "0.1.0"
 description = "Challenger derivative pricing implementations for an independent model validation study against a vendor benchmark (FINCAD Analytics Suite)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.9"
+dependencies = [
+    # numpy 2.0 is the floor: the independent quadrature oracle in the test
+    # suite uses np.trapezoid, which replaced np.trapz in NumPy 2.0.
+    "numpy>=2.0",
+    "pandas>=2.2",
+    "matplotlib>=3.9",
+    "openpyxl>=3.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

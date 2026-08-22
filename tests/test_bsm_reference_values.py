@@ -37,7 +37,7 @@ def quadrature_price(option_type: str, s, k, t, sigma, r, q, n=400_001) -> float
     st = fwd * np.exp(sig_sqrt_t * z - 0.5 * sig_sqrt_t**2)
     payoff = (st - k) if option_type == "call" else (k - st)
     integrand = payoff * np.exp(-0.5 * z * z) / math.sqrt(2.0 * math.pi)
-    return math.exp(-r * t) * float(np.trapz(integrand, z))
+    return math.exp(-r * t) * float(np.trapezoid(integrand, z))
 
 
 class TestPublishedValues:
